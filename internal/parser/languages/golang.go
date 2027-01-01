@@ -728,7 +728,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			}
 
 		case m.Captures["var.def"] != nil:
-			e.emitVar(m, filePath, fileID, result, tenv, ctorByVar)
+			e.emitVar(m, filePath, fileID, src, imports, result, tenv, ctorByVar)
 			if name := m.Captures["var.name"]; name != nil {
 				varDecls = append(varDecls, goVarDecl{name: name.Text, line: name.StartLine + 1})
 			}
@@ -978,7 +978,8 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	for _, n := range result.Nodes {
 		if packageName != "" && (n.Kind == graph.KindFile || n.Kind == graph.KindFunction ||
 			n.Kind == graph.KindMethod || n.Kind == graph.KindType || n.Kind == graph.KindInterface ||
-			n.Kind == graph.KindParam && n.Meta[graph.MetaParamTypeImport] != nil) {
+			n.Kind == graph.KindParam && n.Meta[graph.MetaParamTypeImport] != nil ||
+			n.Kind == graph.KindVariable && n.Meta[graph.MetaGoVarConstructor] != nil) {
 			if n.Meta == nil {
 				n.Meta = map[string]any{}
 			}
@@ -1199,6 +1200,12 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				}
 			}
 			stampFactoryChainReceiver(edge, c.receiver, resolveChainType(c.receiver, composed, result))
+		}
+		if locals := localsByFunc[callerID]; locals != nil && isGoIdent(c.receiver) && !locals.declared(c.receiver, c.callNode.StartByte()) {
+			if edge.Meta == nil {
+				edge.Meta = map[string]any{}
+			}
+			edge.Meta[graph.MetaGoReceiverVar] = c.receiver
 		}
 		stampGoGenericInstantiation(edge, c)
 		applyGoGRPCRegisterMeta(edge, c, src, tenv)
@@ -1482,6 +1489,9 @@ func (e *GoExtractor) emitFunction(m parser.QueryResult, filePath, fileID string
 	if resultCap, ok := m.Captures["func.result"]; ok && resultCap.Text != "" {
 		if rt := normalizeGoTypeName(resultCap.Text); rt != "" {
 			node.Meta["return_type"] = rt
+		}
+		if returned := goReturnedOtherType(def.Node, resultCap.Node, src); returned != "" {
+			node.Meta[graph.MetaGoReturnedType] = returned
 		}
 	}
 	if tp := goTypeParams(def.Node, src); len(tp) > 0 {
@@ -2277,7 +2287,7 @@ func isExternalGoImport(path string) bool {
 	return strings.Contains(first, ".")
 }
 
-func (e *GoExtractor) emitVar(m parser.QueryResult, filePath, fileID string, result *parser.ExtractionResult, tenv typeEnv, ctorByVar map[string]string) {
+func (e *GoExtractor) emitVar(m parser.QueryResult, filePath, fileID string, src []byte, imports map[string]string, result *parser.ExtractionResult, tenv typeEnv, ctorByVar map[string]string) {
 	nameCap := m.Captures["var.name"]
 	def := m.Captures["var.def"]
 	if nameCap == nil || nameCap.Text == "" || nameCap.Text == "_" {
@@ -2294,12 +2304,14 @@ func (e *GoExtractor) emitVar(m parser.QueryResult, filePath, fileID string, res
 		return
 	}
 	id := filePath + "::" + name
-	result.Nodes = append(result.Nodes, &graph.Node{
+	node := &graph.Node{
 		ID: id, Kind: graph.KindVariable, Name: name,
 		FilePath: filePath, StartLine: def.StartLine + 1, EndLine: def.EndLine + 1,
 		Language: "go",
 		Meta:     map[string]any{"visibility": VisibilityByCase(name)},
-	})
+	}
+	stampGoVarConstructor(node, nameCap.Node, src, imports)
+	result.Nodes = append(result.Nodes, node)
 	result.Edges = append(result.Edges, &graph.Edge{
 		From: fileID, To: id, Kind: graph.EdgeDefines, FilePath: filePath, Line: def.StartLine + 1,
 	})

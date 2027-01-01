@@ -40,6 +40,71 @@ func (r *Resolver) goConstructedType(e *graph.Edge) string {
 	return constructed
 }
 
+// goPackageVarMethod finds the method of a Go call on a package variable, such as
+// `logger.Infof()` with `var logger = grpclog.Component("core")`. The function
+// that made the value tells its type. settled reports that the call is decided:
+// with a nil method, the value is from the standard library.
+func (r *Resolver) goPackageVarMethod(e *graph.Edge, candidates []*graph.Node) (method *graph.Node, settled bool) {
+	name, _ := e.Meta[graph.MetaGoReceiverVar].(string)
+	caller := r.cachedGetNode(e.From)
+	if name == "" || caller == nil {
+		return nil, false
+	}
+	callerDir, repo := r.dirFor(e.FilePath), r.callerRepoPrefix(e)
+	var made *graph.Node
+	for _, v := range r.cachedFindNodesByNameInRepoForEdge(name, repo, e) {
+		if v.Kind != graph.KindVariable || r.dirFor(v.FilePath) != callerDir || v.Meta[graph.MetaGoPackage] != caller.Meta[graph.MetaGoPackage] {
+			continue
+		}
+		ctor, _ := v.Meta[graph.MetaGoVarConstructor].(string)
+		importPath, _ := v.Meta[graph.MetaGoVarConstructorImport].(string)
+		if r.goOutsideRepo(e, importPath, candidates) {
+			return nil, true
+		}
+		// Files for different systems can each declare the variable.
+		found := r.goMethodOfResult(e, ctor, importPath, callerDir, repo, candidates)
+		if found == nil || made != nil && made != found {
+			return nil, false
+		}
+		made = found
+	}
+	return made, made != nil
+}
+
+// goMethodOfResult returns the candidate that is a method of what the function
+// ctor returns. Its type is in the folder of ctor.
+func (r *Resolver) goMethodOfResult(e *graph.Edge, ctor, importPath, callerDir, repo string, candidates []*graph.Node) *graph.Node {
+	for _, f := range r.cachedFindNodesByNameInRepoForEdge(ctor[strings.LastIndex(ctor, ".")+1:], repo, e) {
+		dir := r.dirFor(f.FilePath)
+		if f.Kind != graph.KindFunction {
+			continue
+		}
+		if importPath == "" && dir != callerDir || importPath != "" && !r.goImportIn(dir, repo, importPath) {
+			continue
+		}
+		typ, _ := f.Meta[graph.MetaGoReturnedType].(string)
+		if typ == "" {
+			typ = r.goFirstResultType(f.ID)
+		}
+		for _, c := range candidates {
+			if typ != "" && c.Kind == graph.KindMethod && nodeReceiverType(c) == typ && r.dirFor(c.FilePath) == dir {
+				return c
+			}
+		}
+	}
+	return nil
+}
+
+// goImportIn reports whether dir is the folder of importPath, a package of the
+// repository's own module or a vendored one.
+func (r *Resolver) goImportIn(dir, repo, importPath string) bool {
+	module := r.goModules[repo]
+	if rest, own := strings.CutPrefix(importPath, module); own && module != "" && (rest == "" || rest[0] == '/') {
+		return strings.Trim(strings.TrimPrefix(dir, repo), "/") == strings.Trim(rest, "/")
+	}
+	return goFolderHolds(dir, repo, module, importPath)
+}
+
 // goReceiverImport returns the import path of the package that the receiver of a
 // Go call is from: that of the parameter's type, or of the constructor that made it.
 // For the link of a parameter to its type it is the import of the type.

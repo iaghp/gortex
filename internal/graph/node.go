@@ -40,6 +40,16 @@ const (
 	// functions, methods, types, and parameters with qualified types, not
 	// the imported package.
 	MetaGoPackage = "go_package"
+	// MetaGoVarConstructor is the function whose result a Go package variable
+	// holds, as `NewFoo` or `pkg.NewFoo`. MetaGoVarConstructorImport is the
+	// import path of pkg.
+	MetaGoVarConstructor       = "var_ctor"
+	MetaGoVarConstructorImport = "var_ctor_import"
+	// MetaGoReturnedType is the type of its own package that a Go function
+	// returns in every case, where the declared result is another type.
+	MetaGoReturnedType = "returned_type"
+	// MetaGoReceiverVar is the package variable that a Go method call is made on.
+	MetaGoReceiverVar = "receiver_var"
 	// MetaFileScopeType distinguishes a unique top-level Java declaration
 	// from nested types whose graph IDs also use the unqualified name.
 	MetaFileScopeType = "file_scope_type"

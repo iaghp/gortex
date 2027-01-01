@@ -7984,6 +7984,16 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	callerDir := r.dirFor(e.FilePath)
 	receiverType := edgeReceiverType(e)
 	typeHasMethod := false
+	if method, settled := r.goPackageVarMethod(e, rawCandidates); method != nil {
+		e.To = method.ID
+		e.Confidence = 0.95
+		e.Origin = graph.OriginASTResolved
+		stats.Resolved++
+		return
+	} else if settled {
+		stats.Unresolved++
+		return
+	}
 	if constructed := r.goConstructedType(e); constructed != "" {
 		receiverType = constructed
 	} else if r.goOutsideRepo(e, goReceiverImport(e), rawCandidates) {
