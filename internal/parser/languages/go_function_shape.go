@@ -267,14 +267,18 @@ func emitGoParamNodes(ownerID string, paramsCap *parser.CapturedNode, src []byte
 				Origin:   graph.OriginASTResolved,
 			})
 			if typeName != "" {
-				result.Edges = append(result.Edges, &graph.Edge{
+				typed := &graph.Edge{
 					From:     paramID,
 					To:       "unresolved::" + typeName,
 					Kind:     graph.EdgeTypedAs,
 					FilePath: filePath,
 					Line:     int(c.StartPoint().Row) + 1,
 					Origin:   graph.OriginASTInferred,
-				})
+				}
+				if importPath != "" {
+					typed.Meta = map[string]any{graph.MetaParamTypeImport: importPath}
+				}
+				result.Edges = append(result.Edges, typed)
 			}
 		}
 	}

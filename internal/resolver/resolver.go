@@ -7597,7 +7597,7 @@ func (r *Resolver) resolveTypeRef(e *graph.Edge, name string, stats *ResolveStat
 		candidates = r.cachedFindNodesByNameInRepoForEdge(name, callerRepo, e)
 	}
 	candidates = r.dropRustExampleCandidates(callerRepo, e.FilePath, candidates)
-	if len(candidates) == 0 || r.goOutsideRepo(e, r.goParamImport(e), candidates) {
+	if len(candidates) == 0 || r.goOutsideRepo(e, goReceiverImport(e), candidates) {
 		stats.Unresolved++
 		return
 	}

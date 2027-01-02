@@ -416,10 +416,14 @@ func goReuseFormMismatch(e *graph.Edge, priorMeta map[string]any) bool {
 // never means this target. The name alone does not tell: a function may use a
 // variable `key` next to `entry.key`, or append next to `list.append`. A member
 // is never a variable of the function, a builtin or a function of the package
-// itself, and a bare name is never a method or a field.
+// itself, and a bare name is never a method or a field. The type of a receiver may
+// also have moved to another package, as from `t *Timer` to `t *time.Timer`.
 func otherGoForm(e *graph.Edge, target *graph.Node) bool {
 	if !strings.HasSuffix(e.FilePath, ".go") {
 		return false
+	}
+	if resolver.GoReceiverElsewhere(e, target) {
+		return true
 	}
 	name := graph.UnresolvedName(e.To)
 	switch target.Kind {

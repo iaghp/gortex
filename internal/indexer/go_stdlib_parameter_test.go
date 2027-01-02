@@ -114,6 +114,69 @@ func TestStd(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, want, links(idx.Graph()), "after saving "+name)
 			}
+
+			// The type keeps its name and only its package changes.
+			path := filepath.Join(dir, "retry/own.go")
+			for _, pkg := range []string{"time", "pb", "time", "pb"} {
+				body := files["retry/own.go"]
+				if pkg == "time" {
+					body = strings.NewReplacer("example.com/shop/pb", "time", "pb.Timer", "time.Timer").Replace(body)
+				}
+				bumpMtime(t, path, body)
+				_, err := idx.IncrementalReindexPaths(dir, []string{path})
+				require.NoError(t, err)
+				if got := links(idx.Graph()); pkg == "pb" {
+					require.Equal(t, want, got, "after changing the type back")
+				} else {
+					require.NotContains(t, strings.Join(got, "\n"), "pb/timer.go", "after changing the type to time.Timer")
+				}
+			}
 		})
+	}
+}
+
+// TestGoParameterTypeMovesWithTypeCheck does the same after a type check, which
+// links the methods of the standard library too. Other saves keep those links.
+func TestGoParameterTypeMovesWithTypeCheck(t *testing.T) {
+	const own = `package retry
+
+import "example.com/shop/pb"
+
+func own(t *pb.Timer, d int) { t.Reset(d) }
+`
+	std := strings.NewReplacer("example.com/shop/pb", "time", "pb.Timer", "time.Timer", "d int", "d time.Duration").Replace(own)
+	t.Setenv("GORTEX_ENRICH_MIN_NODES", "0")
+	builderIsolateGit(t)
+	repo := builderTempDir(t, "parameter-type-moves")
+	builderGit(t, repo, "init", "--initial-branch=main")
+	builderWriteTree(t, repo, map[string]string{
+		"go.mod":       "module example.com/shop\n\ngo 1.24\n",
+		"pb/timer.go":  "package pb\n\ntype Timer struct{}\n\nfunc (x *Timer) Reset(d int) {}\n",
+		"retry/own.go": std,
+	})
+	store := builderOpenStore(t, "parameter-type-moves")
+	idx := newGoDeletionTestIndexer(t, store)
+	call := func() string {
+		for _, e := range store.AllEdges() {
+			if e.Kind == graph.EdgeCalls && strings.HasSuffix(e.From, "retry/own.go::own") {
+				return e.To
+			}
+		}
+		return ""
+	}
+	_, err := idx.Index(repo)
+	require.NoError(t, err)
+	require.Equal(t, "ext::go:time::Timer.Reset", call())
+
+	for _, save := range []struct{ body, want string }{
+		{std + "\n// A line more.\n", "ext::go:time::Timer.Reset"},
+		{own, "pb/timer.go::Timer.Reset"},
+		{std, "unresolved::*.Reset"},
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "retry/own.go"), []byte(save.body), 0o644))
+		_, err = idx.IncrementalReindexPaths(repo, []string{"retry/own.go"})
+		require.NoError(t, err)
+		_, got, _ := strings.Cut("/"+call(), "/")
+		require.True(t, strings.HasSuffix(got, save.want), "%s", got)
 	}
 }

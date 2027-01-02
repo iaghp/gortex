@@ -42,12 +42,14 @@ func (r *Resolver) goConstructedType(e *graph.Edge) string {
 
 // goReceiverImport returns the import path of the package that the receiver of a
 // Go call is from: that of the parameter's type, or of the constructor that made it.
+// For the link of a parameter to its type it is the import of the type.
 func goReceiverImport(e *graph.Edge) string {
-	if declared, _ := e.Meta["receiver_import"].(string); declared != "" {
-		return declared
+	for _, key := range [...]string{"receiver_import", "receiver_ctor_import", graph.MetaParamTypeImport} {
+		if path, _ := e.Meta[key].(string); path != "" {
+			return path
+		}
 	}
-	made, _ := e.Meta["receiver_ctor_import"].(string)
-	return made
+	return ""
 }
 
 // goStdlibReceiver reports whether the receiver of a Go call is from the standard
@@ -55,6 +57,24 @@ func goReceiverImport(e *graph.Edge) string {
 // neither `t *time.Timer` nor `time.NewTimer()` is a Timer of ours.
 func goStdlibReceiver(e *graph.Edge) bool {
 	return isGoStdlibImport(goReceiverImport(e))
+}
+
+// GoReceiverElsewhere reports whether the receiver of a Go call is from another
+// package than target, an earlier target of the call: one of the two belongs to a
+// type of the standard library and the other to a type of the same name elsewhere.
+func GoReceiverElsewhere(e *graph.Edge, target *graph.Node) bool {
+	importPath := goReceiverImport(e)
+	if importPath == "" {
+		return false
+	}
+	outside, external := strings.CutPrefix(target.ID, "ext::go:")
+	if isGoStdlibImport(importPath) {
+		return !external
+	}
+	from, member, _ := strings.Cut(outside, "::")
+	owner, _, _ := strings.Cut(member, ".")
+	receiver, _ := e.Meta["receiver_type"].(string)
+	return external && owner == receiver && isGoStdlibImport(from)
 }
 
 // goOutsideRepo reports whether importPath is of the standard library and none of
@@ -67,19 +87,6 @@ func (r *Resolver) goOutsideRepo(e *graph.Edge, importPath string, candidates []
 	return !slices.ContainsFunc(candidates, func(c *graph.Node) bool {
 		return goFolderHolds(r.dirFor(c.FilePath), repo, r.goModules[repo], importPath)
 	})
-}
-
-// goParamImport returns the import path of the type that e links a Go parameter to.
-func (r *Resolver) goParamImport(e *graph.Edge) string {
-	if e.Kind != graph.EdgeTypedAs || !strings.HasSuffix(e.FilePath, ".go") {
-		return ""
-	}
-	param := r.cachedGetNode(e.From)
-	if param == nil {
-		return ""
-	}
-	importPath, _ := param.Meta[graph.MetaParamTypeImport].(string)
-	return importPath
 }
 
 // goFirstResultType returns the name of the first type that a Go function returns.

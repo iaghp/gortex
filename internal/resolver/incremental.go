@@ -87,6 +87,8 @@ func (r *Resolver) SetIncrementalSkip(priorUnresolved []*graph.Edge) {
 // A Python call keeps the import it goes through (py_import_path, as the
 // saved-binding reuse key does): an open `session.post()` says nothing about
 // `post()` imported from requests, or about `requests.post()` (#3045).
+// A Go receiver from the standard library keeps its package: an open `t.Reset()`
+// with `t *time.Timer` says nothing about one with `t *Timer`.
 func (r *Resolver) edgeShape(e *graph.Edge) string {
 	name := graph.UnresolvedName(e.To)
 	if !strings.HasSuffix(e.FilePath, ".go") {
@@ -116,6 +118,9 @@ func (r *Resolver) edgeShape(e *graph.Edge) string {
 	}
 	if module, _ := e.Meta[graph.LuaModuleMeta].(string); module != "" {
 		recv += "\x1flua:" + module
+	}
+	if goStdlibReceiver(e) {
+		recv += "\x1fgo:" + goReceiverImport(e)
 	}
 	return e.From + "\x1f" + string(e.Kind) + "\x1f" + recv + "\x1f" + name
 }
