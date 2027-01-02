@@ -7643,26 +7643,12 @@ func (r *Resolver) resolveTypeRef(e *graph.Edge, name string, stats *ResolveStat
 	// share a directory, but the latter cannot refer to p's type without a
 	// qualifier; leave the edge open when that declaration is absent.
 	if e.Meta[graph.GoBareParentMeta] == true && strings.HasSuffix(e.FilePath, ".go") {
-		if callerPkg := r.goPackageForEdge(e); callerPkg != "" {
-			var visible []*graph.Node
-			for _, c := range candidates {
-				if c.Kind != graph.KindType && c.Kind != graph.KindInterface {
-					continue
-				}
-				targetDir, targetPkg := r.dirFor(c.FilePath), r.goPackageForNode(c)
-				if targetDir == callerDir && !goPackagesConflict(callerPkg, targetPkg) {
-					visible = append(visible, c)
-					continue
-				}
-				if isExportedGoName(name) && !goExternalTestPackage(c.FilePath, targetPkg) &&
-					r.goFileDotImportsDir(e.FilePath, targetDir) {
-					visible = append(visible, c)
-				}
-			}
-			if len(visible) == 0 {
-				stats.Unresolved++
-				return
-			}
+		visible, known := r.goTypesSeenBy(e, name, candidates)
+		if known && len(visible) == 0 {
+			stats.Unresolved++
+			return
+		}
+		if known {
 			candidates = visible
 		}
 	}
@@ -7680,6 +7666,32 @@ func (r *Resolver) resolveTypeRef(e *graph.Edge, name string, stats *ResolveStat
 		return
 	}
 	stats.Unresolved++
+}
+
+// goTypesSeenBy returns the types that a bare name can mean in the Go file of e:
+// those of its package and the exported ones of a dot import. known is false when
+// the package of the file is not.
+func (r *Resolver) goTypesSeenBy(e *graph.Edge, name string, candidates []*graph.Node) (visible []*graph.Node, known bool) {
+	callerPkg := r.goPackageForEdge(e)
+	if callerPkg == "" {
+		return nil, false
+	}
+	callerDir := r.dirFor(e.FilePath)
+	for _, c := range candidates {
+		if c.Kind != graph.KindType && c.Kind != graph.KindInterface {
+			continue
+		}
+		targetDir, targetPkg := r.dirFor(c.FilePath), r.goPackageForNode(c)
+		if targetDir == callerDir && !goPackagesConflict(callerPkg, targetPkg) {
+			visible = append(visible, c)
+			continue
+		}
+		if isExportedGoName(name) && !goExternalTestPackage(c.FilePath, targetPkg) &&
+			r.goFileDotImportsDir(e.FilePath, targetDir) {
+			visible = append(visible, c)
+		}
+	}
+	return visible, true
 }
 
 // Rank only types in the explicitly imported module when possible. An
@@ -7751,9 +7763,12 @@ func (r *Resolver) resolveFieldRef(e *graph.Edge, fieldName string, stats *Resol
 				return true
 			}
 		}
+		// A use whose type is missing isn't left open: a later save that links an
+		// open use doesn't derive its accesses_field row.
+		own := r.goOwnType(e)
 		// Pass 2: exact-receiver-type field, any directory.
 		for _, c := range candidates {
-			if c.Kind == graph.KindField && nodeReceiverType(c) == receiverType {
+			if c.Kind == graph.KindField && nodeReceiverType(c) == receiverType && own.mayBeIn(r.dirFor(c.FilePath)) {
 				e.To = c.ID
 				e.Confidence = 0.85
 				stats.Resolved++
@@ -8011,6 +8026,10 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// imports, leaving a same-named method in the caller's own class as the
 	// only survivor — so the exact-type match must see every candidate, not
 	// just the reachable ones.
+	if e.Kind == graph.EdgeArgOf && r.goOwnType(e).missing {
+		stats.Unresolved++
+		return
+	}
 	if receiverType != "" {
 		// An exact receiver-type match is structural evidence — the
 		// receiver's type is known and the method belongs to it — so it
@@ -8064,13 +8083,18 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 			stats.Resolved++
 			return
 		}
+		own := r.goOwnType(e)
+		if own.missing {
+			stats.Unresolved++
+			return
+		}
 		// Pass 2: exact type match, any directory, over the UNFILTERED
 		// candidate set. Overloads are one method. Of several types with this
 		// name, the caller's file must see exactly one (so a same-named type
 		// in another package is never mis-picked).
 		var named []*graph.Node
 		for _, c := range rawCandidates {
-			if c.Kind == graph.KindMethod && nodeReceiverType(c) == receiverType {
+			if c.Kind == graph.KindMethod && nodeReceiverType(c) == receiverType && own.mayBeIn(r.dirFor(c.FilePath)) {
 				named = append(named, c)
 			}
 		}

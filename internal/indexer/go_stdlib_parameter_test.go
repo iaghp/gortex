@@ -168,8 +168,11 @@ func own(t *pb.Timer, d int) { t.Reset(d) }
 	require.NoError(t, err)
 	require.Equal(t, "ext::go:time::Timer.Reset", call())
 
+	bare := "package retry\n\ntype Timer struct{}\n\nfunc (x *Timer) Reset(d int) {}\n\nfunc own(t *Timer, d int) { t.Reset(d) }\n"
 	for _, save := range []struct{ body, want string }{
 		{std + "\n// A line more.\n", "ext::go:time::Timer.Reset"},
+		{bare, "retry/own.go::Timer.Reset"},
+		{std, "unresolved::*.Reset"},
 		{own, "pb/timer.go::Timer.Reset"},
 		{std, "unresolved::*.Reset"},
 	} {

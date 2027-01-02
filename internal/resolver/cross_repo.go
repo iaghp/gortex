@@ -2999,7 +2999,7 @@ func (cr *CrossRepoResolver) typeNear(name string, from *graph.Node) *graph.Node
 }
 
 func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string, stats *CrossRepoStats) {
-	if pythonBuiltinReceiverCall(e) || goStdlibReceiver(e) {
+	if pythonBuiltinReceiverCall(e) || goStdlibReceiver(e) || cr.goOwnTypeMissing(e) {
 		stats.Unresolved++
 		return
 	}
@@ -3039,12 +3039,16 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 		}
 		// Exact type in the caller's own repository, else in another one that its
 		// file reaches by import and workspace.
+		// The main resolver has looked for the type of a Go file's own package.
+		ownType := e.Meta[graph.MetaGoOwnType] != nil
 		var own, other []*graph.Node
 		for _, c := range candidates {
 			switch {
 			case c.Kind != graph.KindMethod || nodeReceiverType(c) != receiverType:
 			case c.RepoPrefix == callerRepo:
-				own = append(own, c)
+				if !ownType {
+					own = append(own, c)
+				}
 			case reachable(c.RepoPrefix) && cr.crossWorkspaceEligible(callerWS, candidateWorkspaceID(c), ""):
 				other = append(other, c)
 			}

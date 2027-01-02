@@ -1,6 +1,7 @@
 package languages
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,7 +49,9 @@ func TestGoExtractor_ReceiverConstructor(t *testing.T) {
 	}
 }
 
-func TestGoExtractor_ReceiverParameterImport(t *testing.T) {
+// The package of a parameter's type is its import path, or for a type written
+// without one the name of the type.
+func TestGoExtractor_ReceiverParameterPackage(t *testing.T) {
 	tests := []struct {
 		name, body string
 		want       any
@@ -56,16 +59,16 @@ func TestGoExtractor_ReceiverParameterImport(t *testing.T) {
 		{"parameter", "t.Stop()", "time"},
 		{"in a closure", "func() { t.Stop() }()", "time"},
 		{"of an imported package", "o.Stop()", "example.com/shop/pb"},
-		{"of this package", "own.Stop()", nil},
+		{"of this package", "own.Stop()", "Timer"},
 		{"hidden by a loop variable", "for _, t := range all { t.Stop() }", nil},
-		{"hidden by a closure's parameter", "func(t *Timer) { t.Stop() }(own)", nil},
+		{"hidden by a closure's parameter", "func(t *Timer) { t.Stop() }(own)", "Timer"},
 		{"of a closure's parameter", "func(own *time.Timer) { own.Stop() }(t)", "time"},
 		{"of the innermost parameter", "func(t *pb.Timer) { t.Stop() }(o)", "example.com/shop/pb"},
 		{"of the first of a closure's parameters", "func(own, u *time.Timer) { own.Stop() }(t, t)", "time"},
 		{"of a closure's later parameter", "func(\n\tn int,\n\town *time.Timer,\n) { own.Stop() }(1, t)", "time"},
-		{"after the closure", "func(own *time.Timer) {}(t)\nown.Stop()", nil},
+		{"after the closure", "func(own *time.Timer) {}(t)\nown.Stop()", "Timer"},
 		{"of a variable that hides a closure's parameter", "func(own *time.Timer) { own := all[0]; own.Stop() }(t)", nil},
-		{"hidden by the first of a closure's parameters", "func(t, u *Timer) { t.Stop() }(own, own)", nil},
+		{"hidden by the first of a closure's parameters", "func(t, u *Timer) { t.Stop() }(own, own)", "Timer"},
 		{"hidden without gofmt", "if t:=own; t != nil { t.Stop() }", nil},
 		{"passed on before", "use(t, own); t.Stop()", "time"},
 		{"after a loop that hid it", "for _, t := range all { _ = t }\nt.Stop()", "time"},
@@ -83,7 +86,29 @@ func TestGoExtractor_ReceiverParameterImport(t *testing.T) {
 			}
 			require.NotNil(t, call)
 			assert.Equal(t, "Timer", call.Meta["receiver_type"])
-			assert.Equal(t, tt.want, call.Meta["receiver_import"])
+			got := call.Meta["receiver_import"]
+			if got == nil {
+				got = call.Meta[graph.MetaGoOwnType]
+			}
+			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestGoExtractor_OwnTypeOfReceiver(t *testing.T) {
+	src := `package p
+
+func (b *Box[T]) put(t T)          { b.Drop(); t.Stop() }
+func run[U Stopper](u U, all []Box) { u.Halt(); all.Pop() }
+func sum(m map[string]Box)          { m.Len() }
+`
+	result, err := NewGoExtractor().Extract("p/file.go", []byte(src))
+	require.NoError(t, err)
+	got := map[string]any{}
+	for _, e := range result.Edges {
+		if e.Kind == graph.EdgeCalls {
+			got[strings.TrimPrefix(e.To, "unresolved::*.")] = e.Meta[graph.MetaGoOwnType]
+		}
+	}
+	assert.Equal(t, map[string]any{"Drop": "Box", "Stop": nil, "Halt": nil, "Pop": "Box", "Len": nil}, got)
 }

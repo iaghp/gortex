@@ -50,6 +50,9 @@ const (
 	MetaGoReturnedType = "returned_type"
 	// MetaGoReceiverVar is the package variable that a Go method call is made on.
 	MetaGoReceiverVar = "receiver_var"
+	// MetaGoOwnType is the type of the parameter that a Go method call, its arguments
+	// or a field read go through, when it is written without a package.
+	MetaGoOwnType = "own_type"
 	// MetaFileScopeType distinguishes a unique top-level Java declaration
 	// from nested types whose graph IDs also use the unqualified name.
 	MetaFileScopeType = "file_scope_type"

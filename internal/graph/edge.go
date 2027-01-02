@@ -17,8 +17,9 @@ const (
 	ParentInOwnFile = "."
 )
 
-// GoBareParentMeta marks a Go hierarchy reference written without a package
-// qualifier, even when canonicalisation would erase a qualifier from its name.
+// GoBareParentMeta marks a Go hierarchy reference or parameter type written
+// without a package qualifier, even when canonicalisation would erase a qualifier
+// from its name.
 const GoBareParentMeta = "go_bare_parent"
 
 const (

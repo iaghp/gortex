@@ -11,28 +11,50 @@ import (
 // its body and of the closures in it. The body is read at the first lookup of a
 // name that the text of the function may declare.
 type goLocalNames struct {
-	decl         *sitter.Node
-	src          []byte
-	imports      map[string]string
-	paramImports map[string]string // of the function itself, by name
-	mayDeclare   map[string]bool
-	mayHide      map[string]bool
-	mayBeParam   map[string]bool
-	scopes       map[string][]goNameScope
+	decl       *sitter.Node
+	src        []byte
+	imports    map[string]string
+	paramTypes map[string]goParamType // of the function itself, by name
+	typeParams map[string]bool
+	mayDeclare map[string]bool
+	mayHide    map[string]bool
+	mayBeParam map[string]bool
+	scopes     map[string][]goNameScope
 }
 
 func newGoLocalNames(decl *sitter.Node, src []byte, imports map[string]string) *goLocalNames {
-	return &goLocalNames{
-		decl: decl, src: src, imports: imports,
-		paramImports: extractGoParamImports(decl.ChildByFieldName("parameters"), src, imports),
+	l := &goLocalNames{decl: decl, src: src, imports: imports}
+	for _, p := range goTypeParams(decl, src) {
+		l.addTypeParam(p["name"])
 	}
+	if args := goReceiverTypeArgs(decl); args != nil {
+		for arg := range args.NamedChildren() {
+			l.addTypeParam(arg.Content(src))
+		}
+	}
+	l.paramTypes = l.typesOfParams(decl)
+	return l
+}
+
+func (l *goLocalNames) addTypeParam(name string) {
+	if l.typeParams == nil {
+		l.typeParams = map[string]bool{}
+	}
+	l.typeParams[name] = true
+}
+
+// goParamType says which package the type of a parameter is from: the import path,
+// or, for a type written without a package, the name of the type.
+type goParamType struct {
+	importPath string
+	ownType    string
 }
 
 // goNameScope is the byte range in which one declaration of a name applies. A
-// parameter also has the import path of its type.
+// parameter also has its type.
 type goNameScope struct {
-	from, end  uint32
-	importPath string
+	from, end uint32
+	param     goParamType
 }
 
 // declared reports whether name, used at byte pos, means something the function
@@ -50,15 +72,14 @@ func (l *goLocalNames) declared(name string, pos uint32) bool {
 	return false
 }
 
-// paramImport returns the import path of the type of the parameter that name
-// means at byte pos, in the function or in a closure of it. It returns "" when
-// name is no parameter there or its type is of this package.
-func (l *goLocalNames) paramImport(name string, pos uint32) string {
+// paramType returns the type of the parameter that name means at byte pos, in the
+// function or in a closure of it. It is empty when name is no parameter there.
+func (l *goLocalNames) paramType(name string, pos uint32) goParamType {
 	if l == nil {
-		return ""
+		return goParamType{}
 	}
-	own := l.paramImports[name]
-	if own == "" && !l.mayBeClosureParam(name) || !l.mayBeHidden(name) {
+	own, isParam := l.paramTypes[name]
+	if !isParam && !l.mayBeClosureParam(name) || !l.mayBeHidden(name) {
 		return own
 	}
 	l.read()
@@ -68,7 +89,7 @@ func (l *goLocalNames) paramImport(name string, pos uint32) string {
 			inner = s
 		}
 	}
-	return inner.importPath
+	return inner.param
 }
 
 // mayBeClosureParam reports whether the text of the body has name where a
@@ -208,9 +229,9 @@ func (l *goLocalNames) function(n *sitter.Node) {
 			}
 		}
 	}
-	for name, path := range extractGoParamImports(n.ChildByFieldName("parameters"), l.src, l.imports) {
+	for name, typ := range l.typesOfParams(n) {
 		scopes := l.scopes[name]
-		scopes[len(scopes)-1].importPath = path
+		scopes[len(scopes)-1].param = typ
 	}
 	l.walk(body, body.EndByte())
 }
@@ -253,4 +274,44 @@ func (l *goLocalNames) walk(n *sitter.Node, end uint32) {
 	for c := range n.NamedChildren() {
 		l.walk(c, end)
 	}
+}
+
+// typesOfParams returns the type of the receiver and of each parameter of a function
+// that is from another package or written without one.
+func (l *goLocalNames) typesOfParams(fn *sitter.Node) map[string]goParamType {
+	var out map[string]goParamType
+	for _, field := range []string{"receiver", "parameters"} {
+		list := fn.ChildByFieldName(field)
+		if list == nil {
+			continue
+		}
+		for decl := range list.NamedChildren() {
+			typeNode := decl.ChildByFieldName("type")
+			if typeNode == nil {
+				continue
+			}
+			typ := l.paramTypeOf(typeNode)
+			if typ == (goParamType{}) {
+				continue
+			}
+			for c := range decl.NamedChildren() {
+				if c.Type() == "identifier" {
+					if out == nil {
+						out = map[string]goParamType{}
+					}
+					out[c.Content(l.src)] = typ
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (l *goLocalNames) paramTypeOf(typeNode *sitter.Node) goParamType {
+	name := normalizeGoTypeName(typeNode.Content(l.src))
+	path, qualified := goParamTypeImport(typeNode, l.src, name, l.imports)
+	if qualified || name == "" || l.typeParams[name] || !goBareHierarchyType(typeNode, l.src, name) {
+		return goParamType{importPath: path}
+	}
+	return goParamType{ownType: name}
 }

@@ -939,12 +939,15 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	// on it, and neither does the import of a parameter's type.
 	stampRecvType := func(edge *graph.Edge, callerID, name string, pos uint32) bool {
 		recvType, ok := lookupRecvType(callerID, name)
-		path := localsByFunc[callerID].paramImport(name, pos)
-		if edge.Meta == nil && (ok || path != "") {
+		param := localsByFunc[callerID].paramType(name, pos)
+		if edge.Meta == nil && (ok || param != goParamType{}) {
 			edge.Meta = map[string]any{}
 		}
-		if path != "" {
-			edge.Meta["receiver_import"] = path
+		if param.importPath != "" {
+			edge.Meta["receiver_import"] = param.importPath
+		}
+		if param.ownType != "" {
+			edge.Meta[graph.MetaGoOwnType] = param.ownType
 		}
 		if !ok {
 			return false
@@ -1219,7 +1222,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		methodCalls.add(c, target, src)
 	}
 	methodCalls.markArguments(result.Edges)
-	stampGoArgReceiverImport(result.Edges)
+	stampGoArgReceiverType(result.Edges)
 
 	// --- Observability events ---
 	emitGoObservabilityEvents(observabilityEvents,
@@ -3047,75 +3050,53 @@ func extractGoParamTypes(paramList *sitter.Node, src []byte) typeEnv {
 	return out
 }
 
-// stampGoArgReceiverImport copies the import of a call's receiver to the edges of
-// its arguments, which otherwise go to the only method of that name. Calls of one
-// name that share a line but not the import are left alone.
-func stampGoArgReceiverImport(edges []*graph.Edge) {
+// stampGoArgReceiverType copies what is known of the package of a call's receiver to
+// the edges of its arguments, which otherwise go to the only method of that name.
+// Calls of one name that share a line but not the package are left alone.
+func stampGoArgReceiverType(edges []*graph.Edge) {
 	type site struct {
 		line   int
 		callee string
 	}
-	receiverImport := func(e *graph.Edge) string {
-		if path, _ := e.Meta["receiver_import"].(string); path != "" {
-			return path
+	receiver := func(e *graph.Edge) (typ goParamType) {
+		typ.importPath, _ = e.Meta["receiver_import"].(string)
+		if typ.importPath == "" {
+			typ.importPath, _ = e.Meta["receiver_ctor_import"].(string)
 		}
-		path, _ := e.Meta["receiver_ctor_import"].(string)
-		return path
+		typ.ownType, _ = e.Meta[graph.MetaGoOwnType].(string)
+		return typ
 	}
-	imports := map[site]string{}
+	types := map[site]goParamType{}
 	for _, e := range edges {
 		if e.Kind == graph.EdgeCalls {
-			if path := receiverImport(e); path != "" {
-				imports[site{e.Line, e.To}] = path
+			if typ := receiver(e); typ != (goParamType{}) {
+				types[site{e.Line, e.To}] = typ
 			}
 		}
 	}
-	if len(imports) == 0 {
+	if len(types) == 0 {
 		return
 	}
 	for _, e := range edges {
 		if e.Kind == graph.EdgeCalls {
 			at := site{e.Line, e.To}
-			if path, found := imports[at]; found && path != receiverImport(e) {
-				imports[at] = ""
+			if typ, found := types[at]; found && typ != receiver(e) {
+				types[at] = goParamType{}
 			}
 		}
 	}
 	for _, e := range edges {
-		if e.Kind == graph.EdgeArgOf {
-			if path := imports[site{e.Line, e.To}]; path != "" {
-				e.Meta["receiver_import"] = path
-			}
-		}
-	}
-}
-
-// extractGoParamImports returns the import path of the type of each parameter
-// that has one, or nil.
-func extractGoParamImports(paramList *sitter.Node, src []byte, imports map[string]string) map[string]string {
-	if paramList == nil {
-		return nil
-	}
-	var out map[string]string
-	for decl := range paramList.NamedChildren() {
-		typeNode := decl.ChildByFieldName("type")
-		if typeNode == nil {
+		if e.Kind != graph.EdgeArgOf {
 			continue
 		}
-		path, _ := goParamTypeImport(typeNode, src, normalizeGoTypeName(typeNode.Content(src)), imports)
-		if path == "" {
-			continue
+		typ := types[site{e.Line, e.To}]
+		if typ.importPath != "" {
+			e.Meta["receiver_import"] = typ.importPath
 		}
-		for c := range decl.NamedChildren() {
-			if c.Type() == "identifier" {
-				if out == nil {
-					out = map[string]string{}
-				}
-				out[c.Content(src)] = path
-			}
+		if typ.ownType != "" {
+			e.Meta[graph.MetaGoOwnType] = typ.ownType
 		}
 	}
-	return out
 }
 
 func buildFuncSignature(name string, params, result *parser.CapturedNode) string {

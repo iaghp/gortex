@@ -129,7 +129,7 @@ func goStdlibReceiver(e *graph.Edge) bool {
 // type of the standard library and the other to a type of the same name elsewhere.
 func GoReceiverElsewhere(e *graph.Edge, target *graph.Node) bool {
 	importPath := goReceiverImport(e)
-	if importPath == "" {
+	if importPath == "" && e.Meta[graph.MetaGoOwnType] == nil {
 		return false
 	}
 	outside, external := strings.CutPrefix(target.ID, "ext::go:")
@@ -152,6 +152,62 @@ func (r *Resolver) goOutsideRepo(e *graph.Edge, importPath string, candidates []
 	return !slices.ContainsFunc(candidates, func(c *graph.Node) bool {
 		return goFolderHolds(r.dirFor(c.FilePath), repo, r.goModules[repo], importPath)
 	})
+}
+
+// goOwnType tells where the type of a parameter that is written without a package is
+// declared. It is missing while its file is gone: a type of that name in another
+// package isn't the one the call means, and would keep the link when the file is back.
+type goOwnType struct {
+	missing bool
+	dirs    []string // of the dot imports it may be from, if the package has no such type
+}
+
+func (o goOwnType) mayBeIn(dir string) bool {
+	return len(o.dirs) == 0 || slices.Contains(o.dirs, dir)
+}
+
+func (r *Resolver) goOwnType(e *graph.Edge) goOwnType {
+	name, _ := e.Meta[graph.MetaGoOwnType].(string)
+	if name == "" {
+		return goOwnType{}
+	}
+	types, known := r.goTypesSeenBy(e, name, r.cachedFindNodesByNameInRepoForEdge(name, r.callerRepoPrefix(e), e))
+	if !known {
+		return goOwnType{}
+	}
+	own := goOwnType{missing: len(types) == 0}
+	for _, t := range types {
+		dir := r.dirFor(t.FilePath)
+		if dir == r.dirFor(e.FilePath) {
+			return goOwnType{} // it may be an alias of a type elsewhere, or embed one
+		}
+		own.dirs = append(own.dirs, dir)
+	}
+	return own
+}
+
+// goOwnTypeMissing reports whether the receiver of a Go call has a type that is
+// written without a package, and neither the caller's package has it nor can a dot
+// import bring it from another repository.
+func (cr *CrossRepoResolver) goOwnTypeMissing(e *graph.Edge) bool {
+	name, _ := e.Meta[graph.MetaGoOwnType].(string)
+	if name == "" {
+		return false
+	}
+	for _, c := range cr.scopedCandidates(e, name) {
+		if (c.Kind == graph.KindType || c.Kind == graph.KindInterface) && filePathDir(c.FilePath) == filePathDir(e.FilePath) {
+			return false
+		}
+	}
+	for _, imported := range cr.graph.GetOutEdges(e.FilePath) {
+		if imported.Kind != graph.EdgeContains || !strings.HasPrefix(imported.To, e.FilePath+"::import::") {
+			continue
+		}
+		if n := cr.cachedGetNode(imported.To); n != nil && n.Meta["alias"] == "." {
+			return false
+		}
+	}
+	return true
 }
 
 // goFirstResultType returns the name of the first type that a Go function returns.

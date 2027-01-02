@@ -277,6 +277,8 @@ func emitGoParamNodes(ownerID string, paramsCap *parser.CapturedNode, src []byte
 				}
 				if importPath != "" {
 					typed.Meta = map[string]any{graph.MetaParamTypeImport: importPath}
+				} else if normalizeGoTypeName(typeName) != "" && goBareHierarchyType(typeNode, src, typeName) {
+					typed.Meta = map[string]any{graph.GoBareParentMeta: true}
 				}
 				result.Edges = append(result.Edges, typed)
 			}
